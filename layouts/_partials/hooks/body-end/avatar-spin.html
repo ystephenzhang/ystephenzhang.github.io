@@ -1,0 +1,196 @@
+{{/*
+  Playful avatar: click the profile picture to make it spin, click again to
+  send it bouncing around the window, click once more to call it back home.
+
+  Loaded on every page through the Hugo Blox `body-end` hook; it does nothing
+  on pages that have no biography avatar.
+*/}}
+<style>
+  #profile .avatar-wrapper > img.avatar,
+  img.avatar.avatar-aloft {
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-user-drag: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+  #profile .avatar-wrapper > img.avatar:focus-visible,
+  img.avatar.avatar-aloft:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 3px;
+  }
+  /* The status emoji badge stays behind, so hide it while the avatar is out. */
+  #profile .avatar-wrapper .avatar-emoji {
+    transition: opacity 0.25s ease;
+  }
+  #profile .avatar-wrapper.avatar-away .avatar-emoji {
+    opacity: 0;
+  }
+  img.avatar.avatar-aloft {
+    position: fixed;
+    margin: 0;
+    max-width: none;
+    z-index: 9999;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  }
+</style>
+<script>
+  (() => {
+    const avatar = document.querySelector('#profile .avatar-wrapper > img.avatar');
+    if (!avatar) return;
+    const nest = avatar.parentElement; // where the avatar lives when it is at rest
+
+    const TURN_RATE = 160; // deg/s once up to speed
+    const SPIN_UP = 3; // how quickly the rotation reaches TURN_RATE (1/s)
+    const DRIFT = 110; // px/s while roaming
+    const HOMING_TIME = 0.9; // seconds to glide back
+
+    let phase = 'rest'; // rest -> spin -> roam -> home -> rest
+    let angle = 0;
+    let turnRate = 0;
+    let x = 0, y = 0, vx = 0, vy = 0, side = 0;
+    let trip = null;
+    let frame = 0;
+    let prev = 0;
+
+    const run = () => {
+      prev = 0;
+      if (!frame) frame = requestAnimationFrame(step);
+    };
+
+    const paint = () => {
+      if (phase === 'roam' || phase === 'home') {
+        avatar.style.left = `${x}px`;
+        avatar.style.top = `${y}px`;
+      }
+      avatar.style.transform = `rotate(${angle}deg)`;
+    };
+
+    // Pick a fresh heading after hitting a wall whose inward normal is (nx, ny):
+    // roughly a mirror bounce, jittered so the path never settles into a loop.
+    const rebound = (nx, ny) => {
+      const heading = Math.atan2(vy, vx) + (Math.random() - 0.5) * 0.8;
+      let ux = Math.cos(heading);
+      let uy = Math.sin(heading);
+      const inward = ux * nx + uy * ny;
+      if (inward < 0.3) {
+        ux += (0.3 - inward) * nx;
+        uy += (0.3 - inward) * ny;
+        const len = Math.hypot(ux, uy);
+        ux /= len;
+        uy /= len;
+      }
+      vx = ux * DRIFT;
+      vy = uy * DRIFT;
+    };
+
+    const takeOff = () => {
+      const box = avatar.getBoundingClientRect();
+      // getBoundingClientRect of a rotated square is its bounding box, so use
+      // the layout size instead.
+      side = avatar.offsetWidth;
+      x = box.left + (box.width - side) / 2;
+      y = box.top + (box.height - side) / 2;
+      // Move to <body> so `position: fixed` is relative to the viewport no
+      // matter how the section around the biography is styled.
+      const hadFocus = document.activeElement === avatar;
+      document.body.appendChild(avatar);
+      avatar.classList.add('avatar-aloft');
+      nest.classList.add('avatar-away');
+      if (hadFocus) avatar.focus({ preventScroll: true }); // re-parenting drops focus
+      const heading = Math.PI / 4 + (Math.PI / 2) * Math.floor(Math.random() * 4) + (Math.random() - 0.5) * 0.5;
+      vx = Math.cos(heading) * DRIFT;
+      vy = Math.sin(heading) * DRIFT;
+      phase = 'roam';
+    };
+
+    const touchDown = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      avatar.classList.remove('avatar-aloft');
+      nest.classList.remove('avatar-away');
+      avatar.style.left = '';
+      avatar.style.top = '';
+      avatar.style.transform = '';
+      if (avatar.parentElement !== nest) {
+        const hadFocus = document.activeElement === avatar;
+        nest.insertBefore(avatar, nest.firstChild);
+        if (hadFocus) avatar.focus({ preventScroll: true });
+      }
+      angle = 0;
+      turnRate = 0;
+      trip = null;
+      phase = 'rest';
+    };
+
+    const step = (now) => {
+      frame = 0;
+      const dt = prev ? Math.min((now - prev) / 1000, 0.05) : 0;
+      prev = now;
+
+      if (phase === 'spin' || phase === 'roam') {
+        turnRate += (TURN_RATE - turnRate) * (1 - Math.exp(-SPIN_UP * dt));
+        angle += turnRate * dt;
+      }
+
+      if (phase === 'roam') {
+        const maxX = Math.max(window.innerWidth - side, 0);
+        const maxY = Math.max(window.innerHeight - side, 0);
+        x += vx * dt;
+        y += vy * dt;
+        if (x <= 0 && vx < 0) { vx = -vx; rebound(1, 0); }
+        else if (x >= maxX && vx > 0) { vx = -vx; rebound(-1, 0); }
+        if (y <= 0 && vy < 0) { vy = -vy; rebound(0, 1); }
+        else if (y >= maxY && vy > 0) { vy = -vy; rebound(0, -1); }
+        x = Math.min(Math.max(x, 0), maxX);
+        y = Math.min(Math.max(y, 0), maxY);
+      } else if (phase === 'home') {
+        trip.t += dt;
+        const p = Math.min(trip.t / HOMING_TIME, 1);
+        const ease = 1 - Math.pow(1 - p, 3);
+        const slot = nest.getBoundingClientRect(); // re-read: the page may scroll mid-flight
+        x = trip.x + (slot.left - trip.x) * ease;
+        y = trip.y + (slot.top - trip.y) * ease;
+        angle = trip.from + (trip.to - trip.from) * ease;
+        if (p >= 1) {
+          touchDown();
+          return;
+        }
+      }
+
+      paint();
+      frame = requestAnimationFrame(step);
+    };
+
+    const advance = () => {
+      if (phase === 'rest') {
+        phase = 'spin';
+        run();
+      } else if (phase === 'spin') {
+        takeOff();
+        paint();
+        run();
+      } else if (phase === 'roam') {
+        // Land upright: finish the current turn and add one more for flourish.
+        trip = { t: 0, x, y, from: angle, to: (Math.ceil(angle / 360) + 1) * 360 };
+        phase = 'home';
+        run();
+      } else {
+        touchDown(); // clicked again while gliding back: just snap home
+      }
+    };
+
+    avatar.setAttribute('role', 'button');
+    avatar.setAttribute('tabindex', '0');
+    avatar.setAttribute('title', 'Click me :)');
+    avatar.draggable = false;
+    avatar.addEventListener('click', advance);
+    avatar.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        advance();
+      }
+    });
+  })();
+</script>
